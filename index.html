@@ -1,0 +1,777 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Gravity Hands | Physics Stacker</title>
+    
+    <!-- Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@300;500;700&family=Inter:wght@300;400;600&display=swap" rel="stylesheet">
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+
+    <!-- MediaPipe Hands -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <!-- Matter.js Physics -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/matter-js/0.19.0/matter.min.js"></script>
+
+    <style>
+        :root {
+            --acid-green: #ccff00;
+            --matte-black: #111111;
+            --glass-bg: rgba(255, 255, 255, 0.05);
+            --glass-border: rgba(255, 255, 255, 0.1);
+        }
+
+        body {
+            background-color: var(--matte-black);
+            font-family: 'Inter', sans-serif;
+            overflow: hidden;
+            color: white;
+            margin: 0;
+            padding: 0;
+        }
+
+        h1, h2, h3 {
+            font-family: 'Space Grotesk', sans-serif;
+        }
+
+        .glass-panel {
+            background: var(--glass-bg);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border: 1px solid var(--glass-border);
+            box-shadow: 0 4px 30px rgba(0, 0, 0, 0.1);
+        }
+
+        .scanline {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: linear-gradient(to bottom, rgba(255,255,255,0), rgba(255,255,255,0) 50%, rgba(0,0,0,0.1) 50%, rgba(0,0,0,0.1));
+            background-size: 100% 4px;
+            pointer-events: none;
+            z-index: 5;
+            opacity: 0.3;
+        }
+
+        #game-container {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+        }
+
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+
+        /* Loading Spinner */
+        .loader {
+            border: 4px solid rgba(255, 255, 255, 0.1);
+            border-left-color: var(--acid-green);
+            border-radius: 50%;
+            width: 40px;
+            height: 40px;
+            animation: spin 1s linear infinite;
+        }
+
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+
+        .hidden-video {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            opacity: 0;
+            pointer-events: none;
+        }
+
+        /* Range Slider Styling */
+        input[type=range] {
+            -webkit-appearance: none; 
+            background: transparent; 
+        }
+        input[type=range]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            height: 16px;
+            width: 16px;
+            border-radius: 50%;
+            background: var(--acid-green);
+            margin-top: -6px;
+            cursor: pointer;
+        }
+        input[type=range]::-webkit-slider-runnable-track {
+            width: 100%;
+            height: 4px;
+            cursor: pointer;
+            background: rgba(255,255,255,0.2);
+            border-radius: 2px;
+        }
+        
+        /* Toggle Switch */
+        .toggle-btn {
+            width: 3rem;
+            height: 1.5rem;
+            border-radius: 9999px;
+            position: relative;
+            transition: background-color 0.2s;
+            background-color: #555;
+        }
+        .toggle-btn.active {
+            background-color: var(--acid-green);
+        }
+        .toggle-btn span {
+            position: absolute;
+            right: 0.25rem;
+            top: 0.25rem;
+            width: 1rem;
+            height: 1rem;
+            border-radius: 50%;
+            background-color: black;
+            box-shadow: 0 1px 2px rgba(0,0,0,0.2);
+            transform: translateX(-24px);
+            transition: transform 0.2s;
+        }
+        .toggle-btn.active span {
+            transform: translateX(0);
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Video Element (Hidden, used for processing) -->
+    <video id="input-video" class="hidden-video" playsinline></video>
+
+    <!-- Scanline Overlay -->
+    <div class="scanline"></div>
+
+    <!-- Main Game Container -->
+    <div id="game-container">
+        <canvas id="game-canvas"></canvas>
+
+        <!-- Hamburger Menu Button (Always visible) -->
+        <button id="menu-btn" class="absolute top-6 right-6 z-50 glass-panel p-3 rounded-full hover:bg-white/10 transition-colors">
+            <svg class="w-6 h-6 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16m-7 6h7"></path>
+            </svg>
+        </button>
+
+        <!-- Settings Modal (Hidden by default) -->
+        <div id="settings-modal" class="hidden absolute inset-0 z-40 bg-black/60 backdrop-blur-sm flex items-center justify-center">
+            <div class="glass-panel p-8 rounded-2xl w-80 transform transition-all scale-100 max-h-[90vh] overflow-y-auto">
+                <div class="flex justify-between items-center mb-6">
+                    <h2 class="text-2xl font-bold text-white">SETTINGS</h2>
+                    <button id="close-menu-btn" class="text-gray-400 hover:text-white">
+                        <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
+                        </svg>
+                    </button>
+                </div>
+
+                <div class="space-y-6">
+                    <!-- UI Scale Control -->
+                    <div>
+                        <label class="block text-xs text-gray-400 uppercase tracking-wider mb-2">UI Size</label>
+                        <input type="range" id="ui-scale-slider" min="0.5" max="1.5" step="0.1" value="1" class="w-full">
+                    </div>
+
+                    <!-- Visibility Toggle -->
+                    <div class="flex items-center justify-between">
+                        <label class="text-sm text-white font-medium">Show HUD</label>
+                        <button id="hud-toggle-btn" class="toggle-btn active">
+                            <span></span>
+                        </button>
+                    </div>
+
+                    <!-- Zero Gravity Toggle -->
+                    <div class="flex items-center justify-between">
+                        <label class="text-sm text-white font-medium">Zero Gravity</label>
+                        <button id="gravity-toggle-btn" class="toggle-btn">
+                            <span></span>
+                        </button>
+                    </div>
+
+                     <!-- Slow Mo Toggle -->
+                     <div class="flex items-center justify-between">
+                        <label class="text-sm text-white font-medium">Slow Motion</label>
+                        <button id="slowmo-toggle-btn" class="toggle-btn">
+                            <span></span>
+                        </button>
+                    </div>
+
+                    <!-- Actions -->
+                    <div class="space-y-3 pt-2">
+                        <button onclick="explodeWorld()" class="w-full bg-red-500/20 border border-red-500 text-red-500 font-bold py-2 px-4 rounded hover:bg-red-500 hover:text-black transition-colors duration-200">
+                            DETONATE
+                        </button>
+                        <button onclick="resetWorld()" class="w-full bg-white text-black font-bold py-2 px-4 rounded hover:bg-[var(--acid-green)] transition-colors duration-200">
+                            RESET WORLD
+                        </button>
+                    </div>
+
+                    <div class="pt-4 border-t border-white/10">
+                        <p class="text-xs text-gray-500 text-center">Gravity Hands v2.5</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- UI Overlay Content (Scalable) -->
+        <div id="ui-layer" class="absolute inset-0 pointer-events-none flex flex-col justify-between p-6 z-10 transition-transform origin-top-left duration-200">
+            
+            <!-- Header -->
+            <div class="flex justify-between items-start pr-16"> <!-- pr-16 to avoid overlapping hamburger -->
+                <div class="glass-panel p-6 rounded-2xl animate-fade-in-down origin-top-left">
+                    <h1 class="text-4xl font-bold tracking-tighter text-white">GRAVITY<span style="color: var(--acid-green)">HANDS</span></h1>
+                    <p class="text-xs text-gray-400 mt-1 uppercase tracking-widest">Physics Interface v2.5</p>
+                </div>
+                
+                <div class="glass-panel p-4 rounded-xl flex items-center space-x-3">
+                    <div class="w-2 h-2 rounded-full bg-red-500" id="status-dot"></div>
+                    <span class="text-sm font-mono text-gray-300" id="status-text">INITIALIZING...</span>
+                </div>
+            </div>
+
+            <!-- Loading Screen -->
+            <div id="loading-overlay" class="fixed inset-0 flex items-center justify-center bg-black bg-opacity-80 backdrop-blur-sm pointer-events-auto transition-opacity duration-500 z-50">
+                <div class="text-center">
+                    <div class="loader mx-auto mb-4"></div>
+                    <h2 class="text-xl font-medium text-white">Calibrating Optics</h2>
+                    <p class="text-sm text-gray-400 mt-2">Please allow camera access.</p>
+                </div>
+            </div>
+
+            <!-- Controls / Instructions -->
+            <div class="flex justify-between items-end">
+                <div class="glass-panel p-5 rounded-xl max-w-sm pointer-events-auto">
+                    <h3 class="text-white font-bold mb-2 flex items-center">
+                        <svg class="w-5 h-5 mr-2 text-[var(--acid-green)]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"></path></svg>
+                        CONTROLS
+                    </h3>
+                    <ul class="text-sm text-gray-300 space-y-2">
+                        <li class="flex items-center"><span class="w-1.5 h-1.5 bg-[var(--acid-green)] rounded-full mr-2"></span> Show hand to camera</li>
+                        <li class="flex items-center"><span class="w-1.5 h-1.5 bg-[var(--acid-green)] rounded-full mr-2"></span> <strong class="text-white mx-1">PINCH</strong> to Grab</li>
+                        <li class="flex items-center"><span class="w-1.5 h-1.5 bg-white rounded-full mr-2"></span> <strong class="text-white mx-1">OPEN HAND</strong> to Repel</li>
+                    </ul>
+                </div>
+
+                <div class="glass-panel p-4 rounded-xl">
+                     <p class="text-xs font-mono text-gray-400">FPS: <span id="fps-counter" class="text-white">0</span></p>
+                     <p class="text-xs font-mono text-gray-400">OBJECTS: <span id="obj-counter" class="text-white">0</span></p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+<script>
+/**
+ * GRAVITY HANDS v2.5
+ * Features: Zero G, Repulsor, Mixed Shapes, Slow Motion
+ */
+
+// --- CONFIGURATION ---
+const CONFIG = {
+    color: {
+        background: '#111111',
+        primary: '#ccff00', // Acid Green
+        secondary: '#ffffff',
+        accent: '#00ffff',
+        cube: 'rgba(255, 255, 255, 0.1)',
+        cubeBorder: '#ffffff',
+        cubeActive: 'rgba(204, 255, 0, 0.4)'
+    },
+    physics: {
+        gravity: 1,
+        stiffness: 0.2, // Spring stiffness for hand
+        damping: 0.1,    // Damping for hand spring
+        repulsorStrength: 0.002,
+        repulsorRadius: 200
+    },
+    hand: {
+        pinchThreshold: 0.08, 
+        smoothing: 0.1,       
+        deadzone: 2.0         
+    }
+};
+
+// --- GLOBALS ---
+const canvas = document.getElementById('game-canvas');
+const ctx = canvas.getContext('2d');
+const videoElement = document.getElementById('input-video');
+const statusDot = document.getElementById('status-dot');
+const statusText = document.getElementById('status-text');
+const loadingOverlay = document.getElementById('loading-overlay');
+const fpsCounter = document.getElementById('fps-counter');
+const objCounter = document.getElementById('obj-counter');
+
+// UI Globals
+const uiLayer = document.getElementById('ui-layer');
+const menuBtn = document.getElementById('menu-btn');
+const settingsModal = document.getElementById('settings-modal');
+const closeMenuBtn = document.getElementById('close-menu-btn');
+const uiScaleSlider = document.getElementById('ui-scale-slider');
+const hudToggleBtn = document.getElementById('hud-toggle-btn');
+const gravityToggleBtn = document.getElementById('gravity-toggle-btn');
+const slowmoToggleBtn = document.getElementById('slowmo-toggle-btn');
+
+let isHudVisible = true;
+let isZeroGravity = false;
+let isSlowMo = false;
+
+let width, height;
+let engine, world, runner;
+let handPosition = { x: 0, y: 0 }; 
+let rawHandPosition = { x: 0, y: 0 }; 
+let isPinching = false;
+let isHandDetected = false;
+let currentConstraint = null; 
+let lastTime = 0;
+
+// --- UI EVENT LISTENERS ---
+
+menuBtn.addEventListener('click', () => settingsModal.classList.remove('hidden'));
+closeMenuBtn.addEventListener('click', () => settingsModal.classList.add('hidden'));
+
+uiScaleSlider.addEventListener('input', (e) => {
+    const scale = e.target.value;
+    uiLayer.style.transform = `scale(${scale})`;
+    uiLayer.style.width = `${100 / scale}%`;
+    uiLayer.style.height = `${100 / scale}%`;
+});
+
+function toggleButton(btn, callback) {
+    btn.classList.toggle('active');
+    callback(btn.classList.contains('active'));
+}
+
+hudToggleBtn.addEventListener('click', () => toggleButton(hudToggleBtn, (isActive) => {
+    isHudVisible = isActive;
+    uiLayer.style.opacity = isActive ? '1' : '0';
+}));
+
+gravityToggleBtn.addEventListener('click', () => toggleButton(gravityToggleBtn, (isActive) => {
+    isZeroGravity = isActive;
+    engine.gravity.y = isActive ? 0 : CONFIG.physics.gravity;
+}));
+
+slowmoToggleBtn.addEventListener('click', () => toggleButton(slowmoToggleBtn, (isActive) => {
+    isSlowMo = isActive;
+    runner.delta = isActive ? 1000 / 30 : 1000 / 60; // Simple delta manipulation
+    // For smoother matter.js slowmo, we manipulate timeScale
+    engine.timing.timeScale = isActive ? 0.3 : 1;
+}));
+
+
+// --- MATTER.JS SETUP ---
+function initPhysics() {
+    const Engine = Matter.Engine,
+          Runner = Matter.Runner,
+          Bodies = Matter.Bodies,
+          Composite = Matter.Composite,
+          World = Matter.World;
+
+    engine = Engine.create();
+    world = engine.world;
+
+    engine.gravity.y = isZeroGravity ? 0 : CONFIG.physics.gravity;
+
+    createBoundaries();
+    spawnShapes(15);
+
+    runner = Runner.create();
+    Runner.run(runner, engine);
+}
+
+function createBoundaries() {
+    const wallThickness = 100;
+    const ground = Matter.Bodies.rectangle(width/2, height + wallThickness/2 - 10, width, wallThickness, { 
+        isStatic: true,
+        render: { fillStyle: CONFIG.color.secondary }
+    });
+    const leftWall = Matter.Bodies.rectangle(0 - wallThickness/2, height/2, wallThickness, height * 2, { isStatic: true });
+    const rightWall = Matter.Bodies.rectangle(width + wallThickness/2, height/2, wallThickness, height * 2, { isStatic: true });
+    
+    // Ceiling (needed for zero g)
+    const ceiling = Matter.Bodies.rectangle(width/2, -height * 2, width, wallThickness, { isStatic: true }); // High ceiling
+
+    Matter.Composite.add(world, [ground, leftWall, rightWall, ceiling]);
+}
+
+function spawnShapes(count) {
+    for (let i = 0; i < count; i++) {
+        const size = 40 + Math.random() * 40;
+        const x = Math.random() * (width - 200) + 100;
+        const y = -Math.random() * 500 - 100; 
+        
+        let body;
+        const rand = Math.random();
+        
+        const commonOptions = {
+            restitution: 0.6,
+            friction: 0.5,
+            density: 0.005,
+            render: { visible: false } // We draw manually
+        };
+
+        if (rand < 0.33) {
+            // Circle
+            body = Matter.Bodies.circle(x, y, size/2, { ...commonOptions, label: 'Circle' });
+        } else if (rand < 0.66) {
+            // Triangle
+            body = Matter.Bodies.polygon(x, y, 3, size/1.5, { ...commonOptions, label: 'Triangle' });
+        } else {
+            // Box
+            body = Matter.Bodies.rectangle(x, y, size, size, { ...commonOptions, chamfer: { radius: 4 }, label: 'Box' });
+        }
+        
+        Matter.Composite.add(world, body);
+    }
+}
+
+function resetWorld() {
+    Matter.World.clear(world);
+    Matter.Engine.clear(engine);
+    createBoundaries();
+    spawnShapes(15);
+    // Reset constraint
+    currentConstraint = null;
+    // Restore engine settings
+    engine.gravity.y = isZeroGravity ? 0 : CONFIG.physics.gravity;
+    engine.timing.timeScale = isSlowMo ? 0.3 : 1;
+}
+
+function explodeWorld() {
+    const bodies = Matter.Composite.allBodies(world);
+    bodies.forEach(body => {
+        if (!body.isStatic) {
+            const forceMagnitude = 0.05 * body.mass;
+            Matter.Body.applyForce(body, body.position, {
+                x: (Math.random() - 0.5) * forceMagnitude,
+                y: (Math.random() - 0.5) * forceMagnitude
+            });
+        }
+    });
+}
+
+// --- HAND INTERACTION LOGIC ---
+
+function applyDeadzone(current, target) {
+    const diff = target - current;
+    if (Math.abs(diff) < CONFIG.hand.deadzone) return current;
+    return current + diff * CONFIG.hand.smoothing;
+}
+
+function updateHandInteraction() {
+    // Smooth position
+    handPosition.x = applyDeadzone(handPosition.x, rawHandPosition.x);
+    handPosition.y = applyDeadzone(handPosition.y, rawHandPosition.y);
+
+    if (isPinching) {
+        // --- GRAB LOGIC ---
+        if (!currentConstraint) {
+            const bodies = Matter.Composite.allBodies(world);
+            const foundBody = Matter.Query.point(bodies, handPosition)[0];
+            
+            if (foundBody && !foundBody.isStatic) {
+                currentConstraint = Matter.Constraint.create({
+                    pointA: handPosition,
+                    bodyB: foundBody,
+                    pointB: { x: handPosition.x - foundBody.position.x, y: handPosition.y - foundBody.position.y },
+                    stiffness: CONFIG.physics.stiffness,
+                    damping: CONFIG.physics.damping,
+                    length: 0
+                });
+                Matter.Composite.add(world, currentConstraint);
+            }
+        } else {
+            currentConstraint.pointA = handPosition;
+        }
+    } else {
+        // --- RELEASE / REPULSOR LOGIC ---
+        if (currentConstraint) {
+            Matter.Composite.remove(world, currentConstraint);
+            currentConstraint = null;
+        }
+        
+        // Repulsor Field (only if hand is detected)
+        if (isHandDetected) {
+            applyRepulsor();
+        }
+    }
+}
+
+function applyRepulsor() {
+    const bodies = Matter.Composite.allBodies(world);
+    const range = CONFIG.physics.repulsorRadius;
+    
+    bodies.forEach(body => {
+        if (body.isStatic) return;
+        
+        // Distance check
+        const dx = body.position.x - handPosition.x;
+        const dy = body.position.y - handPosition.y;
+        const distSq = dx*dx + dy*dy;
+        
+        if (distSq < range * range) {
+            const dist = Math.sqrt(distSq);
+            if (dist === 0) return;
+            
+            // Normalize force vector
+            const normalX = dx / dist;
+            const normalY = dy / dist;
+            
+            // Force decreases with distance
+            const strength = CONFIG.physics.repulsorStrength * (1 - dist / range);
+            
+            Matter.Body.applyForce(body, body.position, {
+                x: normalX * strength * body.mass, // Scale by mass so everything moves uniformly
+                y: normalY * strength * body.mass
+            });
+        }
+    });
+}
+
+// --- RENDERING ---
+
+function draw() {
+    ctx.clearRect(0, 0, width, height);
+    
+    // Video Background
+    ctx.save();
+    ctx.globalAlpha = 0.2;
+    ctx.scale(-1, 1);
+    ctx.translate(-width, 0);
+    ctx.drawImage(videoElement, 0, 0, width, height);
+    ctx.restore();
+
+    // Draw Bodies
+    const bodies = Matter.Composite.allBodies(world);
+    ctx.lineWidth = 2;
+    
+    bodies.forEach(body => {
+        if (body.isStatic && body.label !== "Ground") return;
+        
+        ctx.beginPath();
+        
+        // Handle Circles vs Polygons
+        if (body.circleRadius) { 
+            ctx.arc(body.position.x, body.position.y, body.circleRadius, 0, 2 * Math.PI);
+        } else {
+            const vertices = body.vertices;
+            ctx.moveTo(vertices[0].x, vertices[0].y);
+            for (let j = 1; j < vertices.length; j += 1) {
+                ctx.lineTo(vertices[j].x, vertices[j].y);
+            }
+            ctx.lineTo(vertices[0].x, vertices[0].y);
+        }
+        
+        // Styling
+        const isHeld = currentConstraint && currentConstraint.bodyB === body;
+        
+        if (isHeld) {
+            ctx.fillStyle = CONFIG.color.cubeActive;
+            ctx.strokeStyle = CONFIG.color.primary;
+            ctx.shadowColor = CONFIG.color.primary;
+            ctx.shadowBlur = 20;
+        } else if (body.isStatic) {
+            ctx.fillStyle = '#333';
+            ctx.strokeStyle = '#555';
+            ctx.shadowBlur = 0;
+        } else {
+            ctx.fillStyle = CONFIG.color.cube;
+            ctx.strokeStyle = CONFIG.color.cubeBorder;
+            ctx.shadowBlur = 0;
+        }
+        
+        ctx.fill();
+        ctx.stroke();
+        
+        // Reset shadow
+        ctx.shadowBlur = 0;
+    });
+
+    // Draw Constraint
+    if (currentConstraint) {
+        ctx.beginPath();
+        ctx.moveTo(currentConstraint.pointA.x, currentConstraint.pointA.y);
+        const bodyBPos = Matter.Vector.add(currentConstraint.bodyB.position, currentConstraint.pointB);
+        ctx.lineTo(bodyBPos.x, bodyBPos.y);
+        ctx.strokeStyle = CONFIG.color.primary;
+        ctx.lineWidth = 2;
+        ctx.setLineDash([5, 5]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        
+        // Anchor
+        ctx.beginPath();
+        ctx.arc(handPosition.x, handPosition.y, 5, 0, 2 * Math.PI);
+        ctx.fillStyle = CONFIG.color.primary;
+        ctx.fill();
+    }
+    
+    // Draw Repulsor Field Visualization
+    if (isHandDetected && !isPinching) {
+        ctx.beginPath();
+        ctx.arc(handPosition.x, handPosition.y, CONFIG.physics.repulsorRadius, 0, 2 * Math.PI);
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.05)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        
+        // Inner pulsing ring
+        const pulse = (performance.now() % 1000) / 1000;
+        ctx.beginPath();
+        ctx.arc(handPosition.x, handPosition.y, CONFIG.physics.repulsorRadius * pulse, 0, 2 * Math.PI);
+        ctx.strokeStyle = `rgba(204, 255, 0, ${0.2 * (1-pulse)})`;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+    }
+    
+    requestAnimationFrame(draw);
+}
+
+// --- MEDIAPIPE ---
+
+function onResults(results) {
+    if (loadingOverlay.style.opacity !== '0') {
+        loadingOverlay.style.opacity = '0';
+        setTimeout(() => loadingOverlay.style.display = 'none', 500);
+        statusDot.classList.remove('bg-red-500');
+        statusDot.classList.add('bg-green-500');
+        statusText.innerText = "SYSTEM ACTIVE";
+        statusText.style.color = CONFIG.color.primary;
+    }
+
+    if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+        isHandDetected = true;
+        const landmarks = results.multiHandLandmarks[0];
+        
+        const indexTip = landmarks[8];
+        const thumbTip = landmarks[4];
+        
+        rawHandPosition.x = (1 - indexTip.x) * width; 
+        rawHandPosition.y = indexTip.y * height;
+        
+        const thumbX = (1 - thumbTip.x) * width;
+        const thumbY = thumbTip.y * height;
+        
+        const distance = Math.hypot(rawHandPosition.x - thumbX, rawHandPosition.y - thumbY);
+        const normalizedDist = distance / width; 
+        
+        isPinching = normalizedDist < CONFIG.hand.pinchThreshold;
+
+        drawHandSkeleton(landmarks);
+        
+        // Cursor
+        ctx.beginPath();
+        ctx.arc(handPosition.x, handPosition.y, isPinching ? 8 : 12, 0, 2 * Math.PI);
+        ctx.fillStyle = isPinching ? CONFIG.color.primary : 'rgba(255, 255, 255, 0.2)';
+        ctx.strokeStyle = CONFIG.color.primary;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.fill();
+        
+        // Pinch Line
+        ctx.beginPath();
+        ctx.moveTo(handPosition.x, handPosition.y);
+        ctx.lineTo(thumbX, thumbY);
+        ctx.strokeStyle = isPinching ? CONFIG.color.primary : 'rgba(255,255,255,0.3)';
+        ctx.lineWidth = isPinching ? 2 : 1;
+        ctx.stroke();
+    } else {
+        isHandDetected = false;
+        isPinching = false;
+    }
+
+    updateHandInteraction();
+}
+
+function drawHandSkeleton(landmarks) {
+    const connect = (a, b) => {
+        const p1 = landmarks[a];
+        const p2 = landmarks[b];
+        ctx.beginPath();
+        ctx.moveTo((1 - p1.x) * width, p1.y * height);
+        ctx.lineTo((1 - p2.x) * width, p2.y * height);
+        ctx.stroke();
+    };
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.4)';
+    ctx.lineWidth = 2;
+
+    // Fingers
+    [[0,1,2,3,4], [0,5,6,7,8], [0,9,10,11,12], [0,13,14,15,16], [0,17,18,19,20], [5,9,13,17]].forEach(chain => {
+        for(let i=0; i<chain.length-1; i++) connect(chain[i], chain[i+1]);
+    });
+
+    // Joints
+    ctx.fillStyle = 'white';
+    for (let l of landmarks) {
+        ctx.beginPath();
+        ctx.arc((1 - l.x) * width, l.y * height, 3, 0, 2 * Math.PI);
+        ctx.fill();
+    }
+}
+
+// --- INIT ---
+
+function resize() {
+    width = window.innerWidth;
+    height = window.innerHeight;
+    canvas.width = width;
+    canvas.height = height;
+    if (world) {
+        Matter.World.clear(world);
+        Matter.Engine.clear(engine);
+        initPhysics();
+    }
+}
+
+async function main() {
+    resize();
+    window.addEventListener('resize', resize);
+    
+    initPhysics();
+    
+    const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+    hands.setOptions({
+        maxNumHands: 1,
+        modelComplexity: 1,
+        minDetectionConfidence: 0.5,
+        minTrackingConfidence: 0.5
+    });
+    hands.onResults(onResults);
+    
+    const camera = new Camera(videoElement, {
+        onFrame: async () => {
+            await hands.send({image: videoElement});
+            const now = performance.now();
+            const fps = Math.round(1000 / (now - lastTime));
+            lastTime = now;
+            if (Math.random() > 0.9) fpsCounter.innerText = fps;
+            if (world) objCounter.innerText = world.composites.length + world.bodies.length;
+        },
+        width: 1280,
+        height: 720
+    });
+    
+    camera.start();
+    draw();
+}
+
+main();
+</script>
+</body>
+</html>
